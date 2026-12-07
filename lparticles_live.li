@@ -1,0 +1,147 @@
+Header
+  + name := Lparticles_live
+/*
+  lparticles_live - Real-time 100,000-particle interactive physics window in LisaacOmega.
+  Controls: Move mouse / Hold Left Click to attract particles, ESC to quit.
+*/
+  - include := `
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
+
+#define W 1280
+#define H 720
+#define N_PART 100000
+
+static int g_running = 1;
+static float g_mx = 640.0f, g_my = 360.0f;
+static int g_mousedown = 0;
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_DESTROY: g_running = 0; PostQuitMessage(0); return 0;
+    case WM_KEYDOWN: if (wp == VK_ESCAPE) { g_running = 0; PostQuitMessage(0); } return 0;
+    case WM_MOUSEMOVE: g_mx = (float)(short)LOWORD(lp); g_my = (float)(short)HIWORD(lp); return 0;
+    case WM_LBUTTONDOWN: g_mousedown = 1; return 0;
+    case WM_LBUTTONUP: g_mousedown = 0; return 0;
+  }
+  return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void lpart_live_run(void) {
+  WNDCLASSA wc = {0};
+  wc.lpfnWndProc = WndProc;
+  wc.hInstance = GetModuleHandleA(NULL);
+  wc.lpszClassName = "LisaacParticles";
+  wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+  RegisterClassA(&wc);
+
+  RECT rc = {0, 0, W, H};
+  AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+  HWND hwnd = CreateWindowExA(0, "LisaacParticles", "LisaacOmega - 100,000 Particles",
+                              WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
+                              rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
+
+  uint32_t *fb = (uint32_t*)_aligned_malloc((size_t)W * H * 4, 32);
+  float *px = (float*)_aligned_malloc((size_t)N_PART * 4, 32);
+  float *py = (float*)_aligned_malloc((size_t)N_PART * 4, 32);
+  float *vx = (float*)_aligned_malloc((size_t)N_PART * 4, 32);
+  float *vy = (float*)_aligned_malloc((size_t)N_PART * 4, 32);
+
+  uint64_t rng = 0x9E3779B97F4A7C15ULL;
+  for (int i = 0; i < N_PART; i++) {
+    rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+    px[i] = (float)(rng % W);
+    py[i] = (float)((rng >> 16) % H);
+    vx[i] = ((float)((int)(rng & 255) - 128)) * 0.8f;
+    vy[i] = ((float)((int)((rng >> 8) & 255) - 128)) * 0.8f;
+  }
+
+  BITMAPINFO bmi = {0};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = W;
+  bmi.bmiHeader.biHeight = -H; // top-down
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  HDC hdc = GetDC(hwnd);
+  LARGE_INTEGER freq, t_prev, t_now;
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&t_prev);
+  int fps_frames = 0;
+  double fps_acc = 0.0;
+
+  while (g_running) {
+    MSG msg;
+    while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageA(&msg);
+    }
+
+    // Fade framebuffer (motion trail)
+    memset(fb, 0x0A, (size_t)W * H * 4);
+
+    const float dt = 0.016f;
+    const float grav = 180.0f * dt;
+    const float damp = -0.82f;
+    const float mx = g_mx, my = g_my;
+    const float attract = g_mousedown ? 1400.0f : 350.0f;
+
+    for (int i = 0; i < N_PART; i++) {
+      float dx = mx - px[i];
+      float dy = my - py[i];
+      float dist2 = dx * dx + dy * dy + 200.0f;
+      float f = attract / dist2;
+      vx[i] = vx[i] * 0.992f + dx * f;
+      vy[i] = vy[i] * 0.992f + dy * f + grav * 0.25f;
+
+      px[i] += vx[i] * dt;
+      py[i] += vy[i] * dt;
+
+      if (px[i] < 0.0f) { px[i] = 0.0f; vx[i] *= damp; }
+      else if (px[i] >= (float)W) { px[i] = (float)(W - 1); vx[i] *= damp; }
+      if (py[i] < 0.0f) { py[i] = 0.0f; vy[i] *= damp; }
+      else if (py[i] >= (float)H) { py[i] = (float)(H - 1); vy[i] *= damp; }
+
+      int ix = (int)px[i];
+      int iy = (int)py[i];
+      float spd = vx[i]*vx[i] + vy[i]*vy[i];
+      uint32_t col = (spd > 40000.0f) ? 0x00FF6B35 : (spd > 10000.0f ? 0x0038BDF8 : 0x0022C55E);
+      fb[iy * W + ix] = col;
+    }
+
+    StretchDIBits(hdc, 0, 0, W, H, 0, 0, W, H, fb, &bmi, DIB_RGB_COLORS, SRCCOPY);
+
+    QueryPerformanceCounter(&t_now);
+    double dt_frame = (double)(t_now.QuadPart - t_prev.QuadPart) / (double)freq.QuadPart;
+    t_prev = t_now;
+    fps_acc += dt_frame;
+    fps_frames++;
+    if (fps_acc >= 0.25) {
+      char title[128];
+      snprintf(title, sizeof(title), "LisaacOmega | 100,000 Particles | %.1f FPS (%.2f ms/frame) | Click to Attract",
+               (double)fps_frames / fps_acc, (fps_acc * 1000.0) / (double)fps_frames);
+      SetWindowTextA(hwnd, title);
+      fps_acc = 0.0;
+      fps_frames = 0;
+    }
+  }
+  ReleaseDC(hwnd, hdc);
+}
+`;
+
+Insert
+  - parent_system_io:System_io := System_io
+
+Public
+
+  - main <-
+  ( `lpart_live_run()`
+  )
