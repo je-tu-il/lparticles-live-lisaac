@@ -96,21 +96,9 @@ static void lpart_live_run(void) {
     const float grav = 180.0f * dt;
     const float damp = -0.82f;
     const float mx = g_mx, my = g_my;
-    const float moved = fabsf(mx - g_prev_mx) + fabsf(my - g_prev_my);
-    g_prev_mx = mx;
-    g_prev_my = my;
-    const int active = (moved > 0.5f || g_mousedown);
     const float attract = g_mousedown ? 1600.0f : 380.0f;
 
     for (int i = 0; i < N_PART; i++) {
-      if (active) {
-        life[i] += 0.06f;
-        if (life[i] > 1.0f) life[i] = 1.0f;
-      } else {
-        life[i] -= 0.008f;
-        if (life[i] <= 0.0f) { life[i] = 0.0f; continue; }
-      }
-
       float dx = mx - px[i];
       float dy = my - py[i];
       float dist2 = dx * dx + dy * dy + 200.0f;
@@ -129,11 +117,7 @@ static void lpart_live_run(void) {
       int ix = (int)px[i];
       int iy = (int)py[i];
       float spd = vx[i]*vx[i] + vy[i]*vy[i];
-      uint32_t r = (spd > 40000.0f) ? 255 : (spd > 10000.0f ? 56 : 34);
-      uint32_t g = (spd > 40000.0f) ? 107 : (spd > 10000.0f ? 189 : 197);
-      uint32_t b = (spd > 40000.0f) ? 53  : (spd > 10000.0f ? 248 : 94);
-      float lf = life[i];
-      uint32_t col = ((uint32_t)(r * lf) << 16) | ((uint32_t)(g * lf) << 8) | (uint32_t)(b * lf);
+      uint32_t col = (spd > 40000.0f) ? 0x00FF6B35 : (spd > 10000.0f ? 0x0038BDF8 : 0x0022C55E);
       fb[iy * W + ix] = col;
     }
 
